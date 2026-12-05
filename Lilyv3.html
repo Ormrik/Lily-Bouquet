@@ -1,0 +1,708 @@
+<title>Lily Bouquet</title>
+<meta name="sy" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  /* One tall 9:16 stage: ASCII scene on top, the bouquet's own source scrolling underneath.
+     A single committed look (night sky, terminal), so both themes share these tokens. */
+  :root {
+    --bg: #000;
+    --panel: #0b0e1a;
+    --panel-edge: #171c30;
+    --ink: #d6def5;
+    --dim: #4f5873;
+    --kw: #7aa2f7;
+    --fn: #e3c76f;
+    --num: #ff9e64;
+    --str: #9ece6a;
+    --cm: #5a647f;
+    --hl: rgba(122, 150, 255, 0.11);
+    --live: #f5b84a;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    overflow: hidden;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    box-sizing: border-box;
+  }
+  #fit { position: relative; width: 100%; height: 100%; }
+  #stage {
+    position: absolute; left: 50%; top: 50%;
+    width: 720px; height: 1280px;
+    transform-origin: center center;
+    background: var(--bg);
+    cursor: pointer;
+    user-select: none;
+  }
+  #scene { position: absolute; left: 0; top: 0; width: 720px; height: 860px; display: block; }
+  #panel {
+    position: absolute; left: 0; top: 860px; width: 720px; height: 420px;
+    background: var(--panel);
+    border-top: 1px solid var(--panel-edge);
+    font-family: var(--mono);
+  }
+  #bar {
+    height: 40px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px; font-size: 13px; color: var(--ink);
+    border-bottom: 1px solid var(--panel-edge);
+  }
+  #run { color: var(--live); display: flex; align-items: center; gap: 8px; }
+  #run i { width: 7px; height: 7px; border-radius: 50%; background: var(--live); display: block; }
+  #code { position: relative; height: 379px; overflow: hidden; }
+  #slab { position: absolute; left: 0; top: 0; width: 100%; will-change: transform; }
+  .ln { height: 19px; line-height: 19px; font-size: 12.5px; white-space: pre; overflow: hidden; }
+  .ln b { display: inline-block; width: 40px; padding-right: 14px; text-align: right; font-weight: 400; color: var(--dim); }
+  #hl { position: absolute; left: 0; width: 100%; height: 19px; background: var(--hl); pointer-events: none; }
+  .k { color: var(--kw); } .f { color: var(--fn); } .n { color: var(--num); }
+  .s { color: var(--str); } .c { color: var(--cm); }
+</style>
+
+<div id="fit">
+  <div id="stage">
+    <canvas id="scene" aria-label="An ASCII-art bouquet of lilies growing, opening and shedding petals under a field of stars"></canvas>
+    <div id="panel">
+      <div id="bar"><span>lily_bouquet.js</span><span id="run"><i></i>running · 30 fps</span></div>
+      <div id="code"><div id="slab"></div><div id="hl"></div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------ constants */
+const TAU = Math.PI * 2;
+const W = 720, SCENE_H = 860, CW = 5, CH = 8;
+const COLS = Math.floor(W / CW), ROWS = Math.floor(SCENE_H / CH);
+const DURATION = 24;                 // seconds, then it loops
+const SC = 230, PERSP = 6, PITCH = 0.34;   // pixels per unit, camera distance, look-down angle
+const N_LILIES = 5, REACH = 0.85, BOTTOM_Y = -1.5;
+const WAIST = [0, -0.45, 0];         // where every stem is gathered
+const T_STEM = [0.4, 4.6];           // stems grow between these times
+const T_MSG = 13.4, MESSAGE = "F O R   Y O U   <3", MSG_Y = 762;
+const FALL_PERIOD = 5.0;
+const N_STARS = 460, N_FLARES = 7;
+const RAMP = " .`',:;-~_^\"!i/\\|()1{}[]?lItrjvczxunoaeXYUJCLQ0OZmwqpdbkh*#MW&8%B@$";
+const LIGHT = [-0.42, 0.66, 0.62];
+
+/* ------------------------------------------------------------------ small helpers */
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const smooth = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, t) => a + (b - a) * t;
+const yaw = t => 0.55 * Math.sin(t * 0.42);     // the bouquet sways, the stars stay put
+const frac = x => x - Math.floor(x);
+const hash = (a, b, c) => frac(Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453);
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const mix = (o, a, b, t) => { o[0] = a[0] + (b[0] - a[0]) * t; o[1] = a[1] + (b[1] - a[1]) * t; o[2] = a[2] + (b[2] - a[2]) * t; return o; };
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const yawVec = (v, ca, sa) => [v[0] * ca + v[2] * sa, v[1], -v[0] * sa + v[2] * ca];
+function rodrigues(v, k, ang) {              // rotate v about unit axis k
+  const c = Math.cos(ang), s = Math.sin(ang), d = (k[0] * v[0] + k[1] * v[1] + k[2] * v[2]) * (1 - c);
+  const x = cross(k, v);
+  return [v[0] * c + x[0] * s + k[0] * d, v[1] * c + x[1] * s + k[1] * d, v[2] * c + x[2] * s + k[2] * d];
+}
+/* lanceolate outline: pointed at both ends, widest about a third of the way up */
+const lance = u => Math.pow(u, 0.55) * Math.pow(1 - u, 0.85) / 0.391;
+
+/* a flat bag of points: position, normal, colour */
+class Cloud {
+  constructor(n) { this.a = new Float32Array(n * 9); this.n = 0; this.cap = n; }
+  clear() { this.n = 0; }
+  add(x, y, z, nx, ny, nz, r, g, b) {
+    if (this.n >= this.cap) return;
+    const a = this.a, i = this.n++ * 9;
+    a[i] = x; a[i + 1] = y; a[i + 2] = z; a[i + 3] = nx; a[i + 4] = ny; a[i + 5] = nz;
+    a[i + 6] = r; a[i + 7] = g; a[i + 8] = b;
+  }
+}
+const bouquet = new Cloud(60000);    // everything attached to the bouquet (it sways)
+const free = new Cloud(16000);       // falling petals and sparks (already in the air)
+let sky = [];                        // stars, rebuilt each frame
+
+/* ------------------------------------------------------------------ the flowers */
+const PAL = {
+  pink:    { c: [244, 64, 150],  e: [255, 190, 222], spot: [142, 18, 78] },
+  white:   { c: [250, 236, 218], e: [255, 255, 252], spot: [205, 140, 98] },
+  apricot: { c: [255, 128, 40],  e: [255, 206, 140], spot: [160, 46, 18] },
+};
+const KINDS = ["white", "pink", "apricot", "pink", "white"];
+const rnd = mulberry32(11);
+const order = [...Array(N_LILIES).keys()].sort(() => rnd() - 0.5);
+const LILIES = [];
+const LAYOUT = [[0, 0.58, 0.0, 1.12], [-0.86, 0.2, 0.1, 1.02], [0.86, 0.22, 0.1, 1.02], [-0.36, -0.08, 0.5, 0.96], [0.38, -0.1, 0.55, 0.96]];
+for (let k = 0; k < N_LILIES; k++) {
+  // five big lilies, hand-placed so each one stands clear of the others; every face is
+  // turned toward the viewer so the six-petal star can be read
+  const [px, py, pz, sz] = LAYOUT[k];
+  const dir = norm([px * 0.9, (py - WAIST[1]) * 0.7, pz * 0.5 + 0.9]);
+  const e1 = norm(cross(dir, [0, 0, 1])), e2 = cross(dir, e1);
+  LILIES.push({
+    k, type: "lily", dir, e1, e2,
+    pos: [px, py, pz],
+    foot: [0.035 * Math.cos(k * 2.4), BOTTOM_Y + 0.025 * (k % 3), 0.035 * Math.sin(k * 2.4)],
+    pal: PAL[KINDS[k]], size: sz * (0.97 + 0.06 * rnd()), roll: rnd() * TAU,
+    delay: 0.05 * k, start: 5.0 + 1.1 * order[k],
+    drop: Array(6).fill(Infinity),
+    pop: Array.from({ length: 14 }, () => [rnd(), rnd(), rnd(), rnd()]),
+  });
+}
+// tulips fill the gaps between the lilies: [x, y, z, size, colour]
+const TPAL = {
+  red:    { c: [232, 28, 52],  e: [255, 112, 124], base: [255, 190, 60] },
+  yellow: { c: [255, 204, 40], e: [255, 238, 150], base: [255, 150, 30] },
+  purple: { c: [168, 58, 204], e: [226, 162, 246], base: [255, 232, 255] },
+  orange: { c: [255, 110, 30], e: [255, 192, 112], base: [255, 226, 84] },
+};
+const TULIPS = [
+  [-0.52, 0.86, -0.12, 0.95, "red"], [0.54, 0.9, -0.1, 0.95, "yellow"],
+  [-0.5, 0.36, 0.14, 0.9, "purple"], [0.52, 0.4, 0.12, 0.9, "red"],
+  [-1.3, -0.06, 0.0, 0.9, "yellow"], [1.28, -0.02, 0.0, 0.9, "purple"],
+  [0.0, -0.3, 0.8, 0.85, "red"],
+  [-0.98, -0.42, 0.35, 0.85, "orange"], [0.98, -0.4, 0.35, 0.85, "yellow"],
+];
+TULIPS.forEach(([px, py, pz, sz, col], j) => {
+  const k = N_LILIES + j;
+  const dir = norm([px * 0.8, (py - WAIST[1]) * 0.9, pz * 0.4 + 0.5]);
+  const e1 = norm(cross(dir, [0, 0, 1])), e2 = cross(dir, e1);
+  LILIES.push({
+    k, type: "tulip", dir, e1, e2, pos: [px, py, pz],
+    foot: [0.035 * Math.cos(k * 2.4), BOTTOM_Y + 0.025 * (k % 3), 0.035 * Math.sin(k * 2.4)],
+    pal: TPAL[col], size: sz, roll: 0, delay: 0.05 * k, start: 4.6 + 0.55 * j,
+    drop: Array(6).fill(Infinity),
+    pop: Array.from({ length: 10 }, () => [rnd(), rnd(), rnd(), rnd()]),
+  });
+});
+
+// baby's-breath: thin sprigs that fork near the tip and end in tiny white blossoms
+const SPRIGS = Array.from({ length: 16 }, (_, s) => {
+  const a = 0.25 + 1.25 * rnd(), az = rnd() * TAU, R = 1.05 + 0.4 * rnd();
+  const tip = [R * Math.sin(a) * Math.cos(az), WAIST[1] + R * Math.cos(a) * 0.9 + 0.1, 0.15 + R * Math.sin(a) * Math.sin(az) * 0.8];
+  return {
+    tip, mid: WAIST, delay: 0.1 * s,
+    foot: [0.03 * Math.cos(s * 2.1), BOTTOM_Y + 0.05, 0.03 * Math.sin(s * 2.1)],
+    twigs: Array.from({ length: 7 }, () => ({
+      u: 0.6 + 0.38 * rnd(), d: [(rnd() - 0.5) * 0.3, (rnd() - 0.2) * 0.22, (rnd() - 0.5) * 0.2], tint: rnd(),
+    })),
+  };
+});
+
+const tepalPhi = (L, i) => (i * TAU) / 6 + L.roll;
+
+const FALL = [];
+for (let k = 0; k < 16; k++) {
+  const L = LILIES[(k * 3 + 2) % N_LILIES];
+  let i = (k * 3 + (k >> 1)) % 6, tries = 0;
+  while (isFinite(L.drop[i]) && tries++ < 6) i = (i + 1) % 6;
+  const t0 = 15.2 + k * 0.33;
+  L.drop[i] = t0;
+  FALL.push({ L, i, t0, ax: norm([rnd() - 0.5, rnd() - 0.2, rnd() - 0.5]),
+    spin: (1.4 + 2.2 * rnd()) * (rnd() < 0.5 ? -1 : 1), dx: (rnd() - 0.5) * 0.45, dz: (rnd() - 0.5) * 0.3, ph: rnd() * TAU });
+}
+
+const LEAVES = Array.from({ length: 9 }, (_, i) => ({
+  az: i * 2.4 + 0.3, tilt: 0.35 + 0.95 * rnd(), len: 0.95 + 0.35 * rnd(), wid: 0.9 + 0.3 * rnd(), delay: 0.1 * i,
+}));
+const STARS = Array.from({ length: N_STARS }, (_, k) => {
+  const g = [rnd(), rnd(), rnd(), rnd(), rnd(), rnd()];
+  if (k < N_FLARES) g[3] = 0.55 + 0.45 * g[3];
+  return g;
+});
+
+/* ================================================================== the parts (shown in the code panel) */
+
+function stems(t) {
+  // each stem is one curve: cut end at the bottom, gathered at the waist, then fanning out
+  // to its flower. it grows from the cut end up, and the bud swells once it has arrived.
+  for (const L of LILIES) {
+    const g = smooth((t - T_STEM[0] - L.delay) / 3.6);
+    if (g <= 0) continue;
+    for (let i = 0; i <= 46; i++) {
+      const u = i / 46;
+      if (u > g) break;
+      const a = (1 - u) * (1 - u), b = 2 * u * (1 - u), c = u * u;
+      const p = [0, 1, 2].map(m => a * L.foot[m] + b * WAIST[m] + c * L.pos[m]);
+      const d = norm([0, 1, 2].map(m => 2 * (1 - u) * (WAIST[m] - L.foot[m]) + 2 * u * (L.pos[m] - WAIST[m])));
+      const s1 = norm(cross(d, [0, 0, 1])), s2 = cross(d, s1);
+      for (let j = 0; j < 8; j++) {
+        const q = (j / 8) * TAU, cs = Math.cos(q), sn = Math.sin(q);
+        const shade = 0.75 + 0.25 * cs;                    // lit from one side
+        bouquet.add(p[0] + 0.034 * (cs * s1[0] + sn * s2[0]), p[1] + 0.034 * (cs * s1[1] + sn * s2[1]),
+          p[2] + 0.034 * (cs * s1[2] + sn * s2[2]),
+          cs * s1[0] + sn * s2[0], cs * s1[1] + sn * s2[1], cs * s1[2] + sn * s2[2],
+          84 * shade, (190 + 30 * u) * shade, 92 * shade);
+      }
+    }
+  }
+}
+
+function fillers(t) {
+  // baby's-breath: thin sprigs from the waist that fork near the tip and end in tiny white
+  // blossoms. they fill the gaps between the big flowers and soften the outline.
+  for (const S of SPRIGS) {
+    const g = smooth((t - 2.0 - S.delay) / 3.2), bloom = smooth((t - 4.6 - S.delay) / 1.6);
+    if (g <= 0) continue;
+    const at = u => [0, 1, 2].map(m => (1 - u) * (1 - u) * S.foot[m] + 2 * u * (1 - u) * S.mid[m] + u * u * S.tip[m]);
+    for (let i = 0; i <= 24; i++) {
+      if (i / 24 > g) break;
+      const p = at(i / 24);
+      bouquet.add(p[0], p[1], p[2], 0, 0.3, 1, 96, 170, 96);
+    }
+    if (bloom <= 0) continue;
+    for (const B of S.twigs) {
+      const p = at(B.u), e = [p[0] + B.d[0] * bloom, p[1] + B.d[1] * bloom, p[2] + B.d[2] * bloom];
+      for (let i = 1; i < 4; i++) bouquet.add(p[0] + B.d[0] * bloom * i / 4, p[1] + B.d[1] * bloom * i / 4, p[2] + B.d[2] * bloom * i / 4, 0, 0.3, 1, 96, 170, 96);
+      for (let q = 0; q < 6; q++) {                     // a tiny five-petal blossom
+        const a = (q / 6) * TAU + B.u * 9, r = 0.03 * bloom * (q === 5 ? 0 : 1);
+        bouquet.add(e[0] + r * Math.cos(a), e[1] + r * Math.sin(a), e[2] + 0.01, 0, 0, 1,
+          q === 5 ? 255 : 250, q === 5 ? 226 : 244 - 18 * B.tint, q === 5 ? 150 : 255 - 30 * B.tint);
+      }
+    }
+  }
+}
+
+function lily(L, t) {
+  // a lily is six tepals (three outer, three inner) around a throat of stamens.
+  // `open` runs 0 -> 1: a narrow green spindle first, then it unfurls and the tips curl back.
+  const g = smooth((t - T_STEM[0] - L.delay) / 3.6);
+  const born = smooth((g - 0.9) / 0.1);
+  if (born <= 0) return;
+  const open = smooth((t - L.start) / 2.2);
+  const size = L.size * (0.35 + 0.65 * born);
+  const put = (x, y, z, nx, ny, nz, r, gg, b) => bouquet.add(
+    L.pos[0] + L.e1[0] * x + L.dir[0] * y + L.e2[0] * z,
+    L.pos[1] + L.e1[1] * x + L.dir[1] * y + L.e2[1] * z,
+    L.pos[2] + L.e1[2] * x + L.dir[2] * y + L.e2[2] * z,
+    L.e1[0] * nx + L.dir[0] * ny + L.e2[0] * nz,
+    L.e1[1] * nx + L.dir[1] * ny + L.e2[1] * nz,
+    L.e1[2] * nx + L.dir[2] * ny + L.e2[2] * nz, r, gg, b);
+  if (L.type === "tulip") { tulip(open, size, L.pal, put); return; }
+  for (let i = 0; i < 6; i++) {
+    if (t > L.drop[i]) continue;                 // this one has fallen: falling() draws it now
+    tepal(i, tepalPhi(L, i), open, size, L.pal, put);
+  }
+  if (open > 0.3) stamens(open, size, put);
+}
+
+const NU = 34, NV = 12, THROAT = [190, 215, 110], BUD = [96, 170, 84], RIB = [255, 246, 205], SC_ = [0, 0, 0];
+function tepal(i, phi, open, size, pal, put) {
+  // one tepal is a curved ribbon: walk up its centre line, then sweep across it.
+  // closed, it wraps round the axis; open, it lies back in a shallow channel and curls at the tip.
+  const outer = i % 2 === 0;
+  const len = size * (outer ? 0.54 : 0.5) * (1.12 - 0.12 * open);
+  const half = size * (outer ? 0.118 : 0.145) * (0.6 + 0.4 * open);
+  const cp = Math.cos(phi), sp = Math.sin(phi);
+  let r = 0, y = 0;
+  for (let a = 0; a <= NU; a++) {
+    const u = a / NU;
+    const w = half * lance(u);
+    const rho = 1.5 * Math.max(w, 0.012);            // radius of the closed bud at this height
+    const th = 0.07 + open * (0.38 + 0.8 * u + 0.5 * u * u);   // lean away from the axis
+    if (a > 0) { r += Math.sin(th) * len / NU; y += Math.cos(th) * len / NU; }
+    const nr = -Math.cos(th), ny = Math.sin(th);     // faces the inside of the cup
+    const kappa = lerp(1 / rho, 0.5 / half, open);   // how tightly the ribbon wraps across
+    for (let b = 0; b <= NV; b++) {
+      const v = (b / NV) * 2 - 1, ang = kappa * v * w;
+      const lat = Math.sin(ang) / kappa;
+      let d = (1 - Math.cos(ang)) / kappa;
+      if (!outer) d += 0.012 * size * open * Math.pow(Math.abs(v), 3) * Math.sin(u * 13 + i * 1.7);  // ruffled edge
+      const R = (1 - open) * rho + r + d * nr, Y = y + d * ny;
+      // colour: throat -> body -> pale edge, a pale midrib, dark spots, green while closed
+      const av = Math.abs(v), C = SC_;
+      mix(C, pal.c, pal.e, Math.pow(av, 1.8) * 0.7);
+      const th0 = clamp(1 - u / 0.22);
+      if (th0 > 0) mix(C, C, THROAT, th0 * 0.8);
+      if (av < 0.1) mix(C, C, RIB, 0.25 * (1 - u));
+      if (u > 0.12 && u < 0.64 && av < 0.78 && hash(i, Math.floor(u * 13), Math.floor(v * 5 + 5)) < 0.26) mix(C, C, pal.spot, 0.9);
+      const eg = smooth((av - 0.78) / 0.22);          // edges a touch deeper, so petals separate
+      if (eg > 0) mix(C, C, pal.spot, eg * 0.2);
+      const bud = (1 - smooth((open - 0.04) / 0.4)) * 0.85 * (1 - 0.6 * u * u * u);
+      if (bud > 0) mix(C, C, BUD, bud);
+      const cs = Math.cos(ang), sn = Math.sin(ang);
+      put(cp * R - sp * lat, Y, sp * R + cp * lat,
+        nr * cp * cs + sn * sp, ny * cs, nr * sp * cs - sn * cp, C[0], C[1], C[2]);
+    }
+  }
+}
+
+function tulip(open, size, pal, put) {
+  // a tulip is six tepals (three outer, three inner) forming one egg-shaped cup. closed it is
+  // a smooth bullet; as it opens the tips flare apart and the cup becomes a goblet.
+  const H = 0.46 * size, R = 0.17 * size, C = SC_;
+  for (let i = 0; i < 6; i++) {
+    const outer = i % 2 === 0, phi = (i * TAU) / 6 + 0.3;
+    for (let a = 0; a <= 24; a++) {
+      const u = a / 24;
+      const prof = Math.sin(Math.PI * Math.pow(u, 0.75) * 0.88 + 0.25);       // fat in the middle
+      const rho = R * prof * (1 + 0.5 * open * u * u) + (outer ? 0.012 : -0.008) * size
+        + 0.45 * R * open * Math.max(0, u - 0.7);                              // tips flare out
+      const y = H * (outer ? 1 : 0.94) * u * (1 - 0.12 * open * u);
+      const half = 0.6 * Math.pow(1 - Math.pow(u, 3.5), 0.55);               // pointed at the tip
+      for (let b = 0; b <= 8; b++) {
+        const v = (b / 8) * 2 - 1, f = phi + v * half, cs = Math.cos(f), sn = Math.sin(f);
+        mix(C, pal.c, pal.e, Math.pow(Math.abs(v), 2) * 0.55 + u * u * u * 0.2);
+        mix(C, C, pal.base, clamp(1 - u / 0.3) * 0.6);                          // warm flame at the base
+        put(rho * cs, y, rho * sn, cs, 0.3 - 0.6 * u, sn, C[0], C[1], C[2]);
+      }
+    }
+  }
+}
+
+function stamens(open, size, put) {
+  // six rust-coloured anthers on thin filaments, and one longer pistil, curl out of the throat.
+  const k = smooth((open - 0.35) / 0.5) * size;
+  if (k <= 0) return;
+  for (let j = 0; j < 7; j++) {
+    const ph = (j * TAU) / 6 + 0.5, pistil = j === 6;
+    const len = (pistil ? 0.4 : 0.32) * k, lean = (pistil ? 0.18 : 0.32 + 0.1 * (j % 2)) * len * (pistil ? 1 : 1.8);
+    const cx = Math.cos(ph), sz = Math.sin(ph);
+    const at = u => [cx * lean * u * u, len * u * (1 - 0.15 * u), sz * lean * u * u];
+    for (let s = 0; s <= 14; s++) {
+      const p = at(s / 14);
+      put(p[0], p[1], p[2], cx, 0.3, sz, 232, 240, 190);
+    }
+    const tip = at(0.97), up = at(1);
+    for (let m = 0; m < 3; m++) for (let q = 0; q < 6; q++) {
+      const a = (q / 6) * TAU, rr = (pistil ? 0.02 : 0.017) * k * (pistil ? 1 + 0.6 * m : 1);
+      const x = tip[0] + rr * Math.cos(a) + (up[0] - tip[0]) * m * 1.6, z = tip[2] + rr * Math.sin(a) + (up[2] - tip[2]) * m * 1.6;
+      const y = tip[1] + (up[1] - tip[1]) * m * 1.6;
+      if (pistil) put(x, y, z, Math.cos(a), 0.4, Math.sin(a), 200, 235, 160);
+      else put(x, y, z, Math.cos(a), 0.4, Math.sin(a), 206, 96, 34);
+    }
+  }
+}
+
+function pops(t) {
+  // sparks thrown out as each lily opens fully: they fly out along its face, then fall.
+  for (const L of LILIES) {
+    const t0 = L.start + 1.9, age = t - t0;
+    if (age < 0 || age > 1.4) continue;
+    const ya = yaw(t0), ca = Math.cos(ya), sa = Math.sin(ya);
+    for (const g of L.pop) {
+      const a = g[0] * TAU, speed = 0.45 + 0.5 * g[2], up = 0.4 + 0.8 * g[1];
+      const v = [Math.cos(a) * speed, up, Math.sin(a) * speed];
+      const w = [0, 1, 2].map(m => L.e1[m] * v[0] + L.dir[m] * v[1] + L.e2[m] * v[2]);
+      const head = [0, 1, 2].map(m => L.pos[m] + L.dir[m] * 0.15);
+      const p = yawVec(head, ca, sa), q = yawVec(w, ca, sa);
+      const s = Math.pow(1 - age / 1.4, 1.2) * (0.8 + 0.5 * g[2]);
+      const gold = g[3] > 0.5 ? [255, 246, 230] : [255, 214, 110];
+      free.add(p[0] + q[0] * age, p[1] + q[1] * age - 0.9 * age * age, p[2] + q[2] * age,
+        0, 0, 9, gold[0] * s, gold[1] * s, gold[2] * s);
+    }
+  }
+}
+
+function falling(t) {
+  // every so often a tepal lets go. it keeps the pose it had on the flower, then tumbles,
+  // drifts sideways on a slow sine and fades before it leaves the frame.
+  for (const P of FALL) {
+    const age = t - P.t0;
+    if (age < 0 || age > FALL_PERIOD) continue;
+    const L = P.L, ya = yaw(P.t0), ca = Math.cos(ya), sa = Math.sin(ya);
+    const fade = smooth((FALL_PERIOD - age) / 0.7), ang = P.spin * age;
+    const home = yawVec(L.pos, ca, sa);
+    const drift = [P.dx * age + 0.06 * Math.sin(age * 2.3 + P.ph), -(0.3 * age + 0.035 * age * age), P.dz * age];
+    tepal(P.i, tepalPhi(L, P.i), 1, L.size, L.pal, (x, y, z, nx, ny, nz, r, g, b) => {
+      const q = [0, 1, 2].map(m => L.e1[m] * x + L.dir[m] * y + L.e2[m] * z);
+      const n = [0, 1, 2].map(m => L.e1[m] * nx + L.dir[m] * ny + L.e2[m] * nz);
+      const p2 = rodrigues(yawVec(q, ca, sa), P.ax, ang), n2 = rodrigues(yawVec(n, ca, sa), P.ax, ang);
+      free.add(home[0] + p2[0] + drift[0], home[1] + p2[1] + drift[1], home[2] + p2[2] + drift[2],
+        n2[0], n2[1], n2[2], r * fade, g * fade, b * fade);
+    });
+  }
+}
+
+function stars(t) {
+  // stars hang in the air all round the bouquet and drift a little: each is faint most of the
+  // time and flares up for a moment on its own beat. they stay put while the bouquet sways.
+  for (let k = 0; k < N_STARS; k++) {
+    const g = STARS[k];
+    const x = 4.0 * (g[0] - 0.5) + 0.04 * Math.sin(t * 0.5 + g[5] * TAU);
+    const y = -2.8 + 4.6 * ((g[1] + t * 0.006 * (0.5 + g[3])) % 1);   // rising, wraps round
+    const z = -2.5 + 2.0 * g[2];
+    const beat = 2.5 + 4.5 * g[3];
+    const tw = 0.5 + 0.5 * Math.sin(t * beat + g[4] * TAU);
+    sky.push(x, y, z, 0.15 + 0.85 * tw * tw, k < N_FLARES ? 1 : 0);
+  }
+}
+
+const textCells = [];
+function message(t) {
+  // "FOR YOU <3" typed under the bouquet, ten letters a second, shimmering white;
+  // the <3 is red and beats like a heart.
+  const age = t - T_MSG;
+  if (age < 0) return;
+  const shown = Math.min(MESSAGE.length, Math.floor(age * 10));
+  const x0 = (W - MESSAGE.length * 14) / 2 + 7, love = MESSAGE.indexOf("<3");
+  const beat = Math.pow(0.5 + 0.5 * Math.sin(age * 7.5), 3);
+  for (let i = 0; i < shown; i++) {
+    const ch = MESSAGE[i];
+    if (ch === " ") continue;
+    if (i >= love) textCells.push(x0 + i * 14, MSG_Y, ch, 255 * (0.55 + 0.45 * beat), 60 * (0.6 + 0.4 * beat), 84 * (0.6 + 0.4 * beat));
+    else { const s = 0.78 + 0.22 * Math.sin(t * 6 + i); textCells.push(x0 + i * 14, MSG_Y, ch, 238 * s, 236 * s, 232 * s); }
+  }
+}
+
+/* ================================================================== the rest of the scene (not shown) */
+function leaves(t) {
+  for (const V of LEAVES) {
+    const g = smooth((t - 1.2 - V.delay) / 2.8);
+    if (g <= 0) continue;
+    const len = V.len * g, cp = Math.cos(V.az), sp = Math.sin(V.az);
+    let r = 0.02, y = -0.56;
+    for (let a = 0; a <= 34; a++) {
+      const u = a / 34, th = V.tilt + 1.15 * u * g;
+      if (a) { r += Math.sin(th) * len / 34; y += Math.cos(th) * len / 34; }
+      const w = 0.085 * V.wid * lance(u) * (0.4 + 0.6 * g);
+      const nr = -Math.cos(th), ny = Math.sin(th);
+      for (let b = 0; b <= 6; b++) {
+        const v = b / 3 - 1, d = 0.45 * Math.abs(v) * w, lat = v * w;
+        const R = r + d * nr, Y = y + d * ny;
+        const sg = Math.sign(v) * 0.45;
+        const rib = Math.abs(v) < 0.1 ? 0.35 : 0;
+        bouquet.add(cp * R - sp * lat, Y, sp * R + cp * lat,
+          nr * cp + sg * sp, ny, nr * sp - sg * cp,
+          lerp(30, 84, u) + 90 * rib, lerp(118, 176, u) + 70 * rib, lerp(52, 82, u) + 60 * rib);
+      }
+    }
+  }
+}
+
+function ribbon(t) {
+  const k = smooth((t - 1.2) / 1.0);
+  if (k <= 0) return;
+  const Y0 = -0.95, gold = [238, 196, 72];
+  const tube = (cx, cy, cz, rad, nx, ny, nz) => bouquet.add(cx, cy, cz, nx, ny, nz, gold[0], gold[1], gold[2]);
+  for (let i = 0; i < 48; i++) for (let j = 0; j < 6; j++) {
+    const u = (i / 48) * TAU, q = (j / 6) * TAU, R = 0.082 + 0.026 * Math.cos(q);
+    tube(R * Math.cos(u) * k, Y0 + 0.026 * Math.sin(q), R * Math.sin(u) * k, 0, Math.cos(q) * Math.cos(u), Math.sin(q), Math.cos(q) * Math.sin(u));
+  }
+  for (const sgn of [-1, 1]) {                         // two bow loops and two tails, in front
+    for (let i = 0; i < 28; i++) {
+      const u = (i / 28) * TAU, ex = 0.085 * Math.cos(u), ey = 0.045 * Math.sin(u), ca = Math.cos(0.4 * sgn), sa = Math.sin(0.4 * sgn);
+      tube((sgn * 0.11 + ex * ca - ey * sa) * k, Y0 + 0.03 + (ex * sa + ey * ca) * k, 0.1 * k, 0, 0, 0, 1);
+    }
+    for (let i = 0; i < 9; i++) for (let j = 0; j < 3; j++) {
+      const u = i / 8;
+      tube((sgn * (0.04 + 0.07 * u) + (j - 1) * 0.014) * k, (Y0 - 0.02 - 0.22 * u) , 0.1 * k, 0, 0, 0, 1);
+    }
+  }
+  for (let j = 0; j < 12; j++) {                       // pale cut ends at the bottom of the bundle
+    const q = (j / 12) * TAU;
+    bouquet.add(0.05 * Math.cos(q) * (j % 2 ? 0.6 : 1), BOTTOM_Y - 0.01, 0.05 * Math.sin(q) * (j % 2 ? 0.6 : 1), 0, -1, 0, 200, 232, 160);
+  }
+}
+
+/* ------------------------------------------------------------------ the ASCII renderer */
+const zb = new Float32Array(COLS * ROWS), kindA = new Uint8Array(COLS * ROWS), densA = new Float32Array(COLS * ROWS);
+const colA = new Uint8Array(COLS * ROWS * 3), starA = new Float32Array(COLS * ROWS), starG = new Uint8Array(COLS * ROWS);
+const jitter = new Float32Array(COLS * ROWS).map((_, i) => hash(i % COLS, Math.floor(i / COLS), 3));
+const LN = Math.hypot(...LIGHT), LX = LIGHT[0] / LN, LY = LIGHT[1] / LN, LZ = LIGHT[2] / LN;
+const cp_ = Math.cos(PITCH), sp_ = Math.sin(PITCH);
+
+function splat(cl, ang) {
+  const ca = Math.cos(ang), sa = Math.sin(ang), a = cl.a;
+  for (let i = 0, e = cl.n * 9; i < e; i += 9) {
+    const x = a[i], y = a[i + 1], z = a[i + 2], nx = a[i + 3], ny = a[i + 4], nz = a[i + 5];
+    const X = x * ca + z * sa, Z1 = -x * sa + z * ca;
+    const Y = y * cp_ - Z1 * sp_, Z = y * sp_ + Z1 * cp_;
+    const f = PERSP / (PERSP - Z);
+    const cx = ((W / 2 + X * SC * f) / CW) | 0, cy = ((440 - (Y + 0.45) * SC * f) / CH) | 0;
+    if (cx < 0 || cx >= COLS || cy < 0 || cy >= ROWS) continue;
+    const idx = cy * COLS + cx;
+    if (Z <= zb[idx]) continue;
+    zb[idx] = Z;
+    const r = a[i + 6], g = a[i + 7], b = a[i + 8];
+    if (nz > 1.5) {                                   // a spark: bright, no shading
+      kindA[idx] = 2; densA[idx] = clamp((r + g + b) / 600);
+      colA[idx * 3] = clamp(r, 0, 255); colA[idx * 3 + 1] = clamp(g, 0, 255); colA[idx * 3 + 2] = clamp(b, 0, 255);
+      continue;
+    }
+    const NX = nx * ca + nz * sa, NZ1 = -nx * sa + nz * ca;
+    const NY = ny * cp_ - NZ1 * sp_, NZ = ny * sp_ + NZ1 * cp_;
+    const d = Math.abs(NX * LX + NY * LY + NZ * LZ) / (Math.hypot(NX, NY, NZ) || 1);
+    const shade = clamp((0.36 + 0.64 * d) * (0.82 + 0.18 * clamp((Z + 1.4) / 2.8)));
+    const lum = (0.3 * r + 0.59 * g + 0.11 * b) / 255;
+    kindA[idx] = 1; densA[idx] = shade * (0.5 + 0.5 * clamp(lum * 1.4));
+    const m = 0.62 + 0.7 * shade;
+    colA[idx * 3] = clamp(r * m, 0, 255); colA[idx * 3 + 1] = clamp(g * m, 0, 255); colA[idx * 3 + 2] = clamp(b * m, 0, 255);
+  }
+}
+
+/* ------------------------------------------------------------------ canvas + loop */
+const canvas = document.getElementById("scene"), ctx = canvas.getContext("2d");
+const stage = document.getElementById("stage"), fitEl = document.getElementById("fit");
+function fit() {
+  const w = fitEl.clientWidth || 720, h = fitEl.clientHeight || 1280;
+  const s = Math.min(w / 720, h / 1280);
+  stage.style.transform = "translate(-50%,-50%) scale(" + s + ")";
+  const S = clamp((window.devicePixelRatio || 1) * s, 1, 3);
+  canvas.width = Math.round(W * S); canvas.height = Math.round(SCENE_H * S);
+  ctx.setTransform(S, 0, 0, S, 0, 0);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+}
+addEventListener("resize", fit);
+
+const rgb = (r, g, b) => "rgb(" + (r | 0) + "," + (g | 0) + "," + (b | 0) + ")";
+const comma = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+function render(t) {
+  const fadeIn = smooth(t / 0.6), fadeOut = 1 - smooth((t - 22.4) / 1.4), A = fadeIn * fadeOut;
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, SCENE_H);
+  ctx.globalAlpha = A;
+  document.getElementById("panel").style.opacity = String(0.25 + 0.75 * A);
+
+  bouquet.clear(); free.clear(); sky = []; textCells.length = 0;
+  stems(t); leaves(t); ribbon(t); fillers(t);
+  for (const L of LILIES) lily(L, t);
+  falling(t); pops(t); stars(t); message(t);
+
+  zb.fill(-1e9); kindA.fill(0); starA.fill(0);
+  splat(bouquet, yaw(t)); splat(free, 0);
+
+  // stars: tiny ones become glyphs in empty cells, the brightest few get drawn flare spikes
+  const flares = [];
+  for (let i = 0; i < sky.length; i += 5) {
+    const f = PERSP / (PERSP - sky[i + 2]);
+    const xs = W / 2 + sky[i] * SC * f, ys = 440 - (sky[i + 1] + 0.45) * SC * f, a = sky[i + 3];
+    if (xs < 0 || xs >= W || ys < 0 || ys >= SCENE_H) continue;
+    if (sky[i + 4]) { flares.push(xs, ys, a); continue; }
+    const idx = ((ys / CH) | 0) * COLS + ((xs / CW) | 0);
+    if (a > starA[idx]) { starA[idx] = a; starG[idx] = a > 0.72 ? 2 : a > 0.4 ? 1 : 0; }
+  }
+  ctx.globalCompositeOperation = "lighter";
+  for (let i = 0; i < flares.length; i += 3) {
+    const x = flares[i], y = flares[i + 1], a = flares[i + 2], len = 8 + 26 * a;
+    const gr = ctx.createRadialGradient(x, y, 0, x, y, 9);
+    gr.addColorStop(0, "rgba(255,230,235," + (0.5 * a) + ")"); gr.addColorStop(1, "rgba(255,230,235,0)");
+    ctx.fillStyle = gr; ctx.fillRect(x - 9, y - 9, 18, 18);
+    ctx.strokeStyle = "rgba(255,226,232," + (0.12 + 0.5 * a) + ")"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x - len, y); ctx.lineTo(x + len, y); ctx.moveTo(x, y - len); ctx.lineTo(x, y + len);
+    const dl = len * 0.45;
+    ctx.moveTo(x - dl, y - dl); ctx.lineTo(x + dl, y + dl); ctx.moveTo(x - dl, y + dl); ctx.lineTo(x + dl, y - dl);
+    ctx.stroke();
+  }
+  ctx.globalCompositeOperation = "source-over";
+
+  // glyphs
+  ctx.font = "8.6px " + getComputedStyle(document.documentElement).getPropertyValue("--mono");
+  let letters = 0;
+  const occ = (x, y) => (x >= 0 && x < COLS && y >= 0 && y < ROWS && kindA[y * COLS + x] === 1 ? 1 : 0);
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const idx = y * COLS + x, k = kindA[idx];
+    if (k === 1) {
+      const j = jitter[idx] * 3 - 1.5 + Math.sin(t * 2 + jitter[idx] * 20) * 0.6;
+      const ri = clamp(Math.round((0.3 + 0.7 * densA[idx]) * (RAMP.length - 1) + j), 1, RAMP.length - 1);
+      ctx.fillStyle = rgb(colA[idx * 3], colA[idx * 3 + 1], colA[idx * 3 + 2]);
+      ctx.fillText(RAMP[ri], x * CW + CW / 2, y * CH + CH / 2); letters++;
+    } else if (k === 2) {
+      const d = densA[idx];
+      ctx.fillStyle = rgb(colA[idx * 3], colA[idx * 3 + 1], colA[idx * 3 + 2]);
+      ctx.fillText(d > 0.6 ? "*" : d > 0.3 ? "+" : ".", x * CW + CW / 2, y * CH + CH / 2);
+    } else {
+      // silhouette: a dim line drawn along the outside edge of the flowers
+      const gx = occ(x + 1, y) - occ(x - 1, y) + 0.5 * (occ(x + 1, y - 1) + occ(x + 1, y + 1) - occ(x - 1, y - 1) - occ(x - 1, y + 1));
+      const gy = occ(x, y + 1) - occ(x, y - 1) + 0.5 * (occ(x - 1, y + 1) + occ(x + 1, y + 1) - occ(x - 1, y - 1) - occ(x + 1, y - 1));
+      if (gx !== 0 || gy !== 0) {
+        const ax = Math.abs(gx), ay = Math.abs(gy);
+        const ch = ax > 2 * ay ? "|" : ay > 2 * ax ? (gy > 0 ? "_" : "-") : gx * gy > 0 ? "/" : "\\";
+        ctx.fillStyle = "rgba(160,166,182,0.42)";
+        ctx.fillText(ch, x * CW + CW / 2, y * CH + CH / 2); letters++;
+      } else if (starA[idx] > 0) {
+        const a = starA[idx];
+        ctx.fillStyle = "rgba(255,244,246," + (0.25 + 0.6 * a) + ")";
+        ctx.fillText(starG[idx] === 2 ? "+" : starG[idx] === 1 ? "." : "'", x * CW + CW / 2, y * CH + CH / 2);
+      }
+    }
+  }
+  ctx.font = "13px " + getComputedStyle(document.documentElement).getPropertyValue("--mono");
+  for (let i = 0; i < textCells.length; i += 6) {
+    ctx.fillStyle = rgb(textCells[i + 3], textCells[i + 4], textCells[i + 5]);
+    ctx.fillText(textCells[i + 2], textCells[i], textCells[i + 1]);
+    letters++;
+  }
+
+  // readouts
+  ctx.textAlign = "left"; ctx.font = "11px " + getComputedStyle(document.documentElement).getPropertyValue("--mono");
+  ctx.fillStyle = "rgba(150,158,176,0.85)";
+  if (t < 5.3) ctx.fillText("growing  " + (clamp((t - 0.4) / 5.0) * 100).toFixed(1) + "%", 16, 812);
+  else {
+    const open = LILIES.filter(L => t > L.start + 2.15).length;
+    const falling_ = FALL.filter(P => t - P.t0 >= 0 && t - P.t0 < FALL_PERIOD).length;
+    ctx.fillText("blooms open " + open + "/" + LILIES.length + "     petals falling " + falling_, 16, 812);
+  }
+  ctx.fillText("letters " + comma(letters), 16, 830);
+  ctx.textAlign = "right"; ctx.fillStyle = "rgba(255,110,125,0.9)";
+  ctx.fillText("●  t " + t.toFixed(2) + "s", W - 16, 20);
+  ctx.textAlign = "center";
+  ctx.globalAlpha = 1;
+}
+
+/* ------------------------------------------------------------------ the scrolling source panel */
+const SRC = [stems, fillers, lily, tepal, tulip, stamens, pops, message, falling, stars].map(f => f.toString()).join("\n\n");
+const LINES = SRC.split("\n");
+const ANCHOR = name => Math.max(0, LINES.findIndex(l => l.startsWith("function " + name)));
+const SECTIONS = [  // [from t, function]
+  [0, "stems"], [2.6, "fillers"], [5.0, "lily"], [6.4, "tepal"], [8.6, "tulip"], [10.6, "stamens"], [12.6, "pops"], [13.4, "message"], [15.2, "falling"], [20, "stars"],
+].map(([t, n]) => ({ t, line: ANCHOR(n) }));
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+const TOKEN = /(\/\/.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)|\b(const|let|function|return|for|if|of|continue|break|new|class)\b|\b(\d+\.?\d*)\b|\b([A-Za-z_]\w*)(?=\()/g;
+function highlight(line) {
+  let out = "", last = 0, m;
+  TOKEN.lastIndex = 0;
+  while ((m = TOKEN.exec(line))) {
+    out += esc(line.slice(last, m.index));
+    const cls = m[1] ? "c" : m[2] ? "s" : m[3] ? "k" : m[4] ? "n" : "f";
+    out += '<span class="' + cls + '">' + esc(m[0]) + "</span>";
+    last = m.index + m[0].length;
+  }
+  return out + esc(line.slice(last));
+}
+const slab = document.getElementById("slab"), hl = document.getElementById("hl");
+slab.innerHTML = LINES.map((l, i) => '<div class="ln"><b>' + (i + 1) + "</b>" + highlight(l) + "</div>").join("");
+let scrollY = 0;
+function codeAt(t, snap) {
+  let s = SECTIONS[0];
+  for (const sec of SECTIONS) if (t >= sec.t) s = sec;
+  const top = clamp(s.line + (t - s.t) * 2.2 - 1, 0, Math.max(0, LINES.length - 19));
+  scrollY = snap ? top : scrollY + (top - scrollY) * 0.12;
+  slab.style.transform = "translateY(" + (-scrollY * 19) + "px)";
+  hl.style.top = (Math.floor(scrollY) + 8 - scrollY) * 19 + "px";
+}
+
+/* ------------------------------------------------------------------ run */
+const params = new URLSearchParams(location.search);
+const fixedT = params.has("t") ? parseFloat(params.get("t")) : null;
+const reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+let paused = fixedT !== null || reduce, clock = fixedT !== null ? fixedT : reduce ? 16.5 : 0, last = 0;
+function toggle() { paused = !paused; }
+stage.addEventListener("click", toggle);
+addEventListener("keydown", e => { if (e.code === "Space") { e.preventDefault(); toggle(); } if (e.key === "r") clock = 0; });
+
+function tick(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (!paused) clock = (clock + dt) % DURATION;
+  render(clock); codeAt(clock, paused && fixedT !== null);
+  requestAnimationFrame(tick);
+}
+fit();
+const go = () => requestAnimationFrame(t0 => { last = t0; if (fixedT !== null) codeAt(clock, true); tick(t0); });
+Promise.race([
+  document.fonts && document.fonts.load ? document.fonts.load('11px "JetBrains Mono"') : Promise.resolve(),
+  new Promise(r => setTimeout(r, 1500)),
+]).then(go, go);
+</script>

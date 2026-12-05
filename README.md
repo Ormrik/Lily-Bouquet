@@ -2,10 +2,6 @@
 
 A 24-second ASCII animation of a 3D flower bouquet, drawn entirely in text. Lilies grow from the stem, open one by one, throw sparks, and shed petals while "FOR YOU <3" types out under a field of stars. The source code that draws it scrolls by in a panel underneath.
 
-It is one HTML file with no dependencies and no build step.
-
-![Lily Bouquet preview](preview.png)
-
 ## Run it
 
 Open `lily_bouquet.html` in any modern browser.

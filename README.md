@@ -68,7 +68,3 @@ Want a different flower? Add a function that emits points the way `tulip()` does
 ## Credits
 
 Inspired by an ASCII rose-bouquet animation by @dwcminh.ascii. This project is an independent rebuild with new lily, tulip and baby's-breath geometry, written from scratch.
-
-## License
-
-Add your license here (for example, MIT).
